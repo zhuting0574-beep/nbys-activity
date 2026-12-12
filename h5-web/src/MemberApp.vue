@@ -97,6 +97,7 @@
       <div class="plan-head">
         <div>
           <h2>{{ selectedPlan.name }}</h2>
+          <p class="muted">锁票时间：{{ formatDateTime(selectedPlan.vote_lock_time || selectedPlan.vote_deadline) }}</p>
           <p class="muted">投票截止：{{ formatDateTime(selectedPlan.vote_deadline) }}</p>
           <p class="muted">发起人：{{ selectedPlan.creator_name || '未设置' }}</p>
           <div class="vote-summary-line">
@@ -116,17 +117,17 @@
       <section v-if="selectedPlan.vote_mode === 'grouped'" class="vote-section">
         <h3>日期、场地和备注</h3>
         <label v-for="option in selectedPlan.dates" :key="option.id" class="option-tile">
-          <input v-model="planVoteForm.grouped_option_ids" type="checkbox" :value="option.id" :disabled="selectedPlan.voted" />
-          <span><strong>{{ option.date }}{{ option.venue_name ? ` · ${option.venue_name}` : ' · 场地待定' }}</strong><small v-if="option.remark">{{ option.remark }}</small><small v-if="selectedPlan.voted">{{ option.vote_count || 0 }} 票</small></span>
+          <input v-model="planVoteForm.grouped_option_ids" type="checkbox" :value="option.id" :disabled="selectedPlan.voted && planVoteLocked(selectedPlan)" />
+          <span><strong>{{ formatPlanDate(option.date) }}{{ option.venue_name ? ` · ${option.venue_name}` : ' · 场地待定' }}</strong><small v-if="option.remark">{{ option.remark }}</small><small v-if="selectedPlan.voted">{{ option.vote_count || 0 }} 票</small></span>
         </label>
         <p v-if="!selectedPlan.dates?.length" class="muted">暂无日期和场地选项</p>
       </section>
       <section v-else class="vote-section">
         <h3>可选日期</h3>
         <label v-for="option in selectedPlan.dates" :key="option.id" class="option-tile">
-          <input v-model="planVoteForm.date_option_ids" type="checkbox" :value="option.id" :disabled="selectedPlan.voted" />
+          <input v-model="planVoteForm.date_option_ids" type="checkbox" :value="option.id" :disabled="selectedPlan.voted && planVoteLocked(selectedPlan)" />
           <span>
-            <strong>{{ option.date }}</strong>
+            <strong>{{ formatPlanDate(option.date) }}</strong>
             <small v-if="option.remark">{{ option.remark }}</small>
             <small v-if="selectedPlan.voted">{{ option.vote_count || 0 }} 票</small>
           </span>
@@ -137,7 +138,7 @@
       <section v-if="selectedPlan.vote_mode !== 'grouped'" class="vote-section">
         <h3>可选场地</h3>
         <label v-for="venue in selectedPlan.venues" :key="venue.id" class="option-tile">
-          <input v-model="planVoteForm.venue_ids" type="checkbox" :value="venue.id" :disabled="selectedPlan.voted" />
+          <input v-model="planVoteForm.venue_ids" type="checkbox" :value="venue.id" :disabled="selectedPlan.voted && planVoteLocked(selectedPlan)" />
           <span>
             <strong>{{ venue.name }}</strong>
             <small><a :href="amapUrl(venue.address || venue.name)" target="_blank" rel="noopener" @click.stop>{{ venue.address || '地址待配置' }}</a></small>
@@ -150,7 +151,7 @@
       <section class="vote-section">
         <h3>指定游戏模式</h3>
         <label v-for="mode in selectedPlan.game_modes" :key="mode.id" class="option-tile">
-          <input v-model="planVoteForm.game_mode_ids" type="checkbox" :value="mode.id" :disabled="selectedPlan.voted" />
+          <input v-model="planVoteForm.game_mode_ids" type="checkbox" :value="mode.id" :disabled="selectedPlan.voted && planVoteLocked(selectedPlan)" />
           <span>
             <strong>{{ mode.name }}</strong>
             <small>{{ mode.suitable_people ? `${mode.suitable_people}人` : '人数待配置' }}</small>
@@ -160,8 +161,8 @@
         <p v-if="!selectedPlan.game_modes?.length" class="muted">暂无游戏模式选项</p>
       </section>
 
-      <button class="btn plan-vote-btn" :disabled="selectedPlan.voted" @click="submitPlanVote">
-        {{ selectedPlan.voted ? '已投票' : '投票' }}
+      <button class="btn plan-vote-btn" :disabled="selectedPlan.voted && planVoteLocked(selectedPlan)" @click="submitPlanVote">
+        {{ selectedPlan.voted ? (planVoteLocked(selectedPlan) ? '已锁票' : '修改投票') : '投票' }}
       </button>
       <button class="btn secondary plan-vote-btn" @click="openShareDialog">分享策划</button>
     </div>
@@ -1071,6 +1072,14 @@ export default {
         game_mode_ids: [...(plan.my_game_mode_ids || [])]
       }
     },
+	planVoteLocked(plan) {
+	  const value = plan?.vote_locked
+	  if (value === true || value === 1 || value === '1') return true
+	  const lockTime = plan?.vote_lock_time || plan?.vote_deadline
+	  if (!lockTime) return false
+	  const timestamp = new Date(String(lockTime).replace(' ', 'T')).getTime()
+	  return Number.isFinite(timestamp) && Date.now() >= timestamp
+	},
 	    planNames(items, key) {
 	      return (items || []).map(item => String(item[key] || '')).filter(Boolean).join('、')
 	    },
@@ -1133,6 +1142,14 @@ export default {
     formatDateTime(value) {
       if (!value) return ''
       return String(value).replace('T', ' ').slice(0, 16)
+    },
+    formatPlanDate(value) {
+      const raw = String(value || '').slice(0, 10)
+      const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+      if (!match) return raw
+      const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+      const weekdays = ['日', '一', '二', '三', '四', '五', '六']
+      return `${raw}（星期${weekdays[date.getDay()]}）`
     },
     canCheckinActivity(activity) {
       if (typeof activity?.checkin_open === 'boolean') return activity.checkin_open
@@ -1310,12 +1327,13 @@ export default {
       if (!body.grouped_option_ids.length && !body.date_option_ids.length && !body.venue_ids.length && !body.game_mode_ids.length) {
         return this.showToast('请至少选择一个投票选项')
       }
-      if (!(await this.askConfirm('确认提交投票吗？提交后不得修改。'))) return
+      const editing = !!this.selectedPlan.voted
+      if (!(await this.askConfirm(editing ? '确认修改投票结果吗？' : '确认提交投票吗？锁票前可以修改。'))) return
       await api(`/api/h5/activity-plans/${this.selectedPlan.id}/vote`, { method: 'POST', body })
       await this.loadActivities()
       this.selectedPlan = this.activities.find(item => item.record_kind === 'plan' && item.id === this.selectedPlan.id) || { ...this.selectedPlan, voted: true }
       this.planVoteForm = this.planVoteFormFromPlan(this.selectedPlan)
-      this.showToast('已投票')
+      this.showToast(editing ? '投票结果已更新' : '已投票')
     },
     async startEnroll() {
       if (this.isWeeklyActivity(this.detail)) return this.openEnrollmentDialog()

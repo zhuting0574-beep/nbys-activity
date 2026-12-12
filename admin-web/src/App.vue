@@ -135,12 +135,13 @@
           <el-select v-model="filters.status" placeholder="状态" clearable style="width: 150px">
             <el-option v-for="status in activityStatuses" :key="status" :label="status" :value="status" />
           </el-select>
-          <el-button @click="loadActivities">查询</el-button>
+          <el-button @click="searchActivities">查询</el-button>
           <el-button type="primary" v-if="can('activity:create')" @click="openActivity()">新增活动</el-button>
           <el-button type="success" v-if="can('plan:create')" @click="openPlan()">新增活动策划</el-button>
           <el-button v-if="fromH5Activity" @click="goH5ActivityDetail">返回活动详情页面</el-button>
         </div>
         <el-table :data="activities" border>
+          <el-table-column label="序号" width="70"><template #default="{ $index }">{{ (activityPage - 1) * activityPageSize + $index + 1 }}</template></el-table-column>
           <el-table-column prop="display_record_type" label="类型" width="110" />
           <el-table-column prop="name" label="名称" min-width="150" />
           <el-table-column prop="activity_type" label="活动类型" width="110" />
@@ -155,7 +156,7 @@
             </template>
           </el-table-column>
           <el-table-column prop="checkin_count" label="签到" />
-          <el-table-column prop="display_status" label="状态" />
+          <el-table-column prop="display_status" label="状态" width="170" />
           <el-table-column label="操作" width="520">
             <template #default="{ row }">
               <el-button size="small" @click="row.record_type === 'plan' ? openPlan(row) : openActivity(row)">查看/编辑</el-button>
@@ -174,15 +175,17 @@
             </template>
           </el-table-column>
         </el-table>
+        <div class="toolbar pagination-toolbar"><el-pagination v-model:current-page="activityPage" v-model:page-size="activityPageSize" :page-sizes="[10,20,50]" :total="activityTotal" layout="total, sizes, prev, pager, next" @current-change="loadActivities" @size-change="changeActivityPageSize" /></div>
       </section>
 
       <section v-if="active === 'venues'" class="card">
         <div class="toolbar">
           <el-input v-model="filters.name" placeholder="场地名称" style="width: 200px" />
-          <el-button @click="loadVenues">查询</el-button>
+          <el-button @click="searchVenues">查询</el-button>
           <el-button type="primary" v-if="can('venue:create')" @click="editVenue = {}">新增</el-button>
         </div>
         <el-table :data="venues" border>
+          <el-table-column label="序号" width="70"><template #default="{ $index }">{{ (venuePage - 1) * venuePageSize + $index + 1 }}</template></el-table-column>
           <el-table-column label="图片" width="110">
             <template #default="{ row }"><img v-if="row.image_url" class="thumb" :src="row.image_url" /><span v-else class="muted">未上传</span></template>
           </el-table-column>
@@ -196,6 +199,7 @@
             </template>
           </el-table-column>
         </el-table>
+        <div class="toolbar pagination-toolbar"><el-pagination v-model:current-page="venuePage" v-model:page-size="venuePageSize" :page-sizes="[10,20,50]" :total="venueTotal" layout="total, sizes, prev, pager, next" @current-change="loadVenues" @size-change="changeVenuePageSize" /></div>
       </section>
 
       <section v-if="active === 'modes'" class="card">
@@ -365,9 +369,10 @@
         <div class="toolbar">
           <el-input v-model="launcherManageFilters.name" placeholder="发射器名称" style="width: 200px" />
           <el-input v-model="launcherManageFilters.user" placeholder="拥有人用户名/呼号" style="width: 220px" />
-          <el-button @click="loadLaunchers">查询</el-button>
+          <el-button @click="searchLaunchers">查询</el-button>
         </div>
         <el-table :data="launchers" border>
+          <el-table-column label="序号" width="70"><template #default="{ $index }">{{ (launcherPage - 1) * launcherPageSize + $index + 1 }}</template></el-table-column>
           <el-table-column prop="name" label="发射器名称" min-width="160" />
           <el-table-column label="拥有人" min-width="140">
             <template #default="{ row }">{{ row.owner_callsign || row.owner_name || '-' }}</template>
@@ -385,6 +390,7 @@
             </template>
           </el-table-column>
         </el-table>
+        <div class="toolbar pagination-toolbar"><el-pagination v-model:current-page="launcherPage" v-model:page-size="launcherPageSize" :page-sizes="[10,20,50]" :total="launcherTotal" layout="total, sizes, prev, pager, next" @current-change="loadLaunchers" @size-change="changeLauncherPageSize" /></div>
       </section>
 
       <section v-if="active === 'system' && !systemActive" class="system-page">
@@ -601,6 +607,10 @@
         </el-select>
       </el-form-item>
       <el-form-item label="投票截止"><el-date-picker v-model="planForm.vote_deadline" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" :teleported="false" placement="bottom-start" /></el-form-item>
+      <el-form-item label="锁票时间">
+        <el-date-picker v-model="planForm.vote_lock_time" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" :teleported="false" placement="bottom-start" />
+        <span class="muted form-inline-tip">锁票前，已投票用户可以修改投票结果</span>
+      </el-form-item>
       <el-form-item label="可选日期">
         <div class="plan-date-list">
           <div v-for="(item, i) in planForm.dates" :key="item.id ? `saved-${item.id}` : item._clientKey" class="plan-date-row">
@@ -800,7 +810,7 @@ import EscapeAdmin from './escape/EscapeAdmin.vue'
 import BatchAdmin from './BatchAdmin.vue'
 
 const jobs = ['突击兵', '支援兵', '医疗兵', '狙击手', '弹药兵', '填线兵']
-const activityStatuses = ['报名中', '活动进行中', '活动结束', '活动取消', '投票中', '已生成活动']
+const activityStatuses = ['报名中', '活动进行中', '活动结束', '活动取消', '投票中（可修改）', '投票中（不可修改）', '投票结束', '已生成活动']
 const homepageSections = [
   { key: 'top', name: '首屏 Top', description: '包含首页主视觉和指标横条' },
   { key: 'about', name: '关于 About', description: '活动介绍与新玩家说明' },
@@ -905,7 +915,13 @@ export default {
       dashboardOverview: { cards: {}, monthly: {}, rankings: {}, recent_activities: [] },
       dashboardCharts: {},
 	      activities: [],
+	      activityPage: 1,
+	      activityPageSize: 10,
+	      activityTotal: 0,
 	      venues: [],
+	      venuePage: 1,
+	      venuePageSize: 10,
+	      venueTotal: 0,
 	      venueOptions: [],
       modes: [],
       modeOptions: [],
@@ -934,6 +950,9 @@ export default {
 	      launcherPickerSelected: [],
 	      launcherFilters: {},
       launchers: [],
+      launcherPage: 1,
+      launcherPageSize: 10,
+      launcherTotal: 0,
       launcherManageFilters: {},
       editLauncher: null,
       systemImages: {},
@@ -1232,15 +1251,32 @@ export default {
 	      const params = new URLSearchParams({
 	        name: this.filters.name || '',
 	        recordType: this.filters.recordType || '',
-	        status: this.filters.status || ''
+	        status: this.filters.status || '',
+	        page: String(this.activityPage),
+	        pageSize: String(this.activityPageSize)
 	      })
-	      return api(`/api/admin/activities?${params.toString()}`).then(d => { this.activities = d })
+	      return api(`/api/admin/activities?${params.toString()}`).then(d => {
+	        this.activities = d.items || []
+	        this.activityTotal = d.total || 0
+	        this.activityPage = d.page || 1
+	      })
 	    },
+    searchActivities() { this.activityPage = 1; return this.loadActivities() },
+    changeActivityPageSize() { this.activityPage = 1; return this.loadActivities() },
     loadVenues() {
-      return api(`/api/admin/venues?name=${this.filters.name || ''}`).then(d => {
-        this.venues = d
+      const params = new URLSearchParams({
+        name: this.filters.name || '',
+        page: String(this.venuePage),
+        pageSize: String(this.venuePageSize)
+      })
+      return api(`/api/admin/venues?${params.toString()}`).then(d => {
+        this.venues = d.items || []
+        this.venueTotal = d.total || 0
+        this.venuePage = d.page || 1
       })
     },
+    searchVenues() { this.venuePage = 1; return this.loadVenues() },
+    changeVenuePageSize() { this.venuePage = 1; return this.loadVenues() },
     loadVenueOptions() {
       return api('/api/admin/venues/options').then(d => {
         this.venueOptions = d
@@ -1333,10 +1369,18 @@ export default {
     loadLaunchers() {
       const params = new URLSearchParams({
         name: this.launcherManageFilters.name || '',
-        user: this.launcherManageFilters.user || ''
+        user: this.launcherManageFilters.user || '',
+        page: String(this.launcherPage),
+        pageSize: String(this.launcherPageSize)
       })
-      return api(`/api/admin/launchers?${params.toString()}`).then(d => { this.launchers = d })
+      return api(`/api/admin/launchers?${params.toString()}`).then(d => {
+        this.launchers = d.items || []
+        this.launcherTotal = d.total || 0
+        this.launcherPage = d.page || 1
+      })
     },
+    searchLaunchers() { this.launcherPage = 1; return this.loadLaunchers() },
+    changeLauncherPageSize() { this.launcherPage = 1; return this.loadLaunchers() },
     async loadSystemImages() {
       const [images, carousels] = await Promise.all([
         api('/api/admin/system/images'),
@@ -1518,7 +1562,7 @@ export default {
 	    async openPlan(row) {
 	      await Promise.all([this.loadFormalUsers(), this.loadVenueOptions(), this.loadModeOptions()])
 	      if (!row) {
-	        this.planForm = { banner_url: '', vote_mode: 'grouped', organizer_ids: [Number(this.me.id)], visibility_type: 'all', invitee_ids: [], dates: [this.createPlanDateOption()], venue_ids: [], game_mode_ids: [] }
+	        this.planForm = { banner_url: '', vote_mode: 'grouped', vote_deadline: '', vote_lock_time: '', organizer_ids: [Number(this.me.id)], visibility_type: 'all', invitee_ids: [], dates: [this.createPlanDateOption()], venue_ids: [], game_mode_ids: [] }
 	        return
 	      }
 	      const detail = await api(`/api/admin/activity-plans/${row.id}`)
@@ -1566,6 +1610,16 @@ export default {
 	      this.planForm.dates = (this.planForm.dates || []).map(item => typeof item === 'object'
 	        ? { id: item.id, date: item.date || '', venue_id: item.venue_id || null, remark: item.remark || '' }
 	        : { date: item, remark: '' }).filter(item => item.date)
+	      if (!this.planForm.vote_lock_time) return ElMessage.warning('请选择锁票时间')
+	      if (!this.planForm.vote_deadline) return ElMessage.warning('请选择投票截止时间')
+	      if (!this.planForm.dates.length) return ElMessage.warning('请至少选择一个活动日期')
+	      const lockTime = new Date(String(this.planForm.vote_lock_time).replace(' ', 'T'))
+	      const deadline = new Date(String(this.planForm.vote_deadline).replace(' ', 'T'))
+	      const earliestActivity = new Date(`${this.planForm.dates.map(item => item.date).sort()[0]}T00:00:00`)
+	      if ([lockTime, deadline, earliestActivity].some(value => Number.isNaN(value.getTime()))) return ElMessage.warning('策划时间格式不正确')
+	      if (lockTime > deadline) return ElMessage.warning('锁票时间不得晚于投票截止时间')
+	      if (!this.planForm.id && lockTime < new Date()) return ElMessage.warning('锁票时间不得早于当前时间')
+	      if (deadline >= earliestActivity) return ElMessage.warning('投票截止时间必须早于最早可选活动日期')
 	      const method = this.planForm.id ? 'PUT' : 'POST'
 	      const url = `/api/admin/activity-plans${this.planForm.id ? `/${this.planForm.id}` : ''}`
 	      return api(url, { method, body: this.planForm }).then(() => { this.planForm = null; this.loadActivities() })

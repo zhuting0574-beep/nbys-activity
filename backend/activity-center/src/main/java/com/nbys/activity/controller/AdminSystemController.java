@@ -113,19 +113,31 @@ public class AdminSystemController {
     }
 
     @GetMapping("/api/admin/launchers")
-    public ApiResponse<List<Map<String, Object>>> launchers(@RequestParam(required = false) String name,
-                                                            @RequestParam(required = false) String user,
-                                                            HttpServletRequest req) {
+    public ApiResponse<Map<String, Object>> launchers(@RequestParam(required = false) String name,
+                                                      @RequestParam(required = false) String user,
+                                                      @RequestParam(required = false, defaultValue = "1") Integer page,
+                                                      @RequestParam(required = false, defaultValue = "10") Integer pageSize,
+                                                      HttpServletRequest req) {
         auth.require(req, "launcher:view");
         String n = text(name);
         String u = text(user);
-        return ApiResponse.ok(Rows.list(jdbc,
+        int size = pageSize != null && (pageSize == 20 || pageSize == 50) ? pageSize : 10;
+        String filter = "from launcher_rental_items l join users u on u.id=l.created_by_id " +
+                "where (?='' or l.name like concat('%',?,'%')) " +
+                "and (?='' or u.username like concat('%',?,'%') or u.callsign like concat('%',?,'%')) ";
+        int total = jdbc.queryForObject("select count(*) " + filter, Integer.class, n, n, u, u, u);
+        int maxPage = Math.max(1, (total + size - 1) / size);
+        int current = Math.min(maxPage, Math.max(1, page == null ? 1 : page));
+        List<Map<String, Object>> items = Rows.list(jdbc,
                 "select l.*, u.username owner_name, u.callsign owner_callsign " +
-                        "from launcher_rental_items l join users u on u.id=l.created_by_id " +
-                        "where (?='' or l.name like concat('%',?,'%')) " +
-                        "and (?='' or u.username like concat('%',?,'%') or u.callsign like concat('%',?,'%')) " +
-                        "order by l.id desc",
-                n, n, u, u, u));
+                        filter + "order by l.id desc limit ? offset ?",
+                n, n, u, u, u, size, (current - 1) * size);
+        Map<String, Object> result = new LinkedHashMap<String, Object>();
+        result.put("items", items);
+        result.put("total", total);
+        result.put("page", current);
+        result.put("pageSize", size);
+        return ApiResponse.ok(result);
     }
 
     @PutMapping("/api/admin/launchers/{id}")

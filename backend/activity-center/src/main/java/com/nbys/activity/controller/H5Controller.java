@@ -423,6 +423,7 @@ public class H5Controller {
                 row.put("display_status", "策划中");
                 Map<String, List<Integer>> myVotes = votesByPlan.getOrDefault(id, Collections.emptyMap());
                 row.put("voted", !myVotes.isEmpty());
+                row.put("vote_locked", isPlanVoteLocked(row, LocalDateTime.now(BUSINESS_ZONE)));
                 row.put("my_date_option_ids", myVotes.getOrDefault("date", Collections.emptyList()));
                 row.put("my_grouped_option_ids", myVotes.getOrDefault("date_group", Collections.emptyList()));
                 row.put("my_venue_ids", myVotes.getOrDefault("venue", Collections.emptyList()));
@@ -459,23 +460,69 @@ public class H5Controller {
     }
 
     @PostMapping("/activity-plans/{id}/vote")
+    @Transactional
     public ApiResponse<Void> vote(@PathVariable int id, @RequestBody Map<String, Object> body, HttpServletRequest req) {
         int userId = ((Number) auth.current(req).get("id")).intValue();
-        if (Rows.one(jdbc, "select id from plan_votes where plan_id=? and user_id=?", id, userId) != null) throw new IllegalArgumentException("已投票");
-        Map<String, Object> plan = Rows.one(jdbc, "select vote_mode from activity_plans where id=?", id);
+        Map<String, Object> plan = Rows.one(jdbc,
+                "select vote_mode,vote_lock_time,vote_deadline,hidden,converted_activity_id from activity_plans where id=? for update", id);
         if (plan == null) throw new IllegalArgumentException("策划不存在");
-        if ("grouped".equals(text(plan.get("vote_mode")))) {
-            List<?> grouped = list(body.get("grouped_option_ids"));
-            if (grouped.isEmpty()) throw new IllegalArgumentException("请至少选择一个日期和场地组合");
-            for (Object optionId : grouped) {
-                if (Rows.one(jdbc, "select id from plan_date_options where id=? and plan_id=?", optionId, id) == null) throw new IllegalArgumentException("投票选项不存在");
-                jdbc.update("insert into plan_votes(plan_id,user_id,option_type,option_id,created_at) values(?,?, 'date_group', ?,now())", id, userId, optionId);
-            }
+        if (bool(plan.get("hidden")) || plan.get("converted_activity_id") != null) throw new IllegalArgumentException("策划已结束");
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        LocalDateTime deadline = dateTime(plan.get("vote_deadline"));
+        if (now.isAfter(deadline)) throw new IllegalArgumentException("投票已截止");
+        boolean hasVotes = Rows.one(jdbc, "select id from plan_votes where plan_id=? and user_id=? limit 1", id, userId) != null;
+        LocalDateTime lockTime = plan.get("vote_lock_time") == null ? deadline : dateTime(plan.get("vote_lock_time"));
+        if (!canModifyPlanVote(hasVotes, now, lockTime, deadline)) {
+            throw new IllegalArgumentException("已锁票，不能修改投票结果");
         }
-        for (Object dateId : list(body.get("date_option_ids"))) jdbc.update("insert into plan_votes(plan_id,user_id,option_type,option_id,created_at) values(?,?,?, ?,now())", id, userId, "date", dateId);
-        for (Object venueId : list(body.get("venue_ids"))) jdbc.update("insert into plan_votes(plan_id,user_id,option_type,option_id,created_at) values(?,?,?, ?,now())", id, userId, "venue", venueId);
-        for (Object modeId : list(body.get("game_mode_ids"))) jdbc.update("insert into plan_votes(plan_id,user_id,option_type,option_id,created_at) values(?,?,?, ?,now())", id, userId, "game_mode", modeId);
+        List<?> grouped = list(body.get("grouped_option_ids"));
+        List<?> dates = list(body.get("date_option_ids"));
+        List<?> venues = list(body.get("venue_ids"));
+        List<?> modes = list(body.get("game_mode_ids"));
+        if ("grouped".equals(text(plan.get("vote_mode")))) {
+            if (grouped.isEmpty()) throw new IllegalArgumentException("请至少选择一个日期和场地组合");
+            validatePlanOptions("plan_date_options", "id", grouped, id);
+        } else {
+            validatePlanOptions("plan_date_options", "id", dates, id);
+            validatePlanOptions("plan_venue_options", "venue_id", venues, id);
+        }
+        validatePlanOptions("plan_game_mode_options", "game_mode_id", modes, id);
+        if (grouped.isEmpty() && dates.isEmpty() && venues.isEmpty() && modes.isEmpty()) {
+            throw new IllegalArgumentException("请至少选择一个投票选项");
+        }
+        jdbc.update("delete from plan_votes where plan_id=? and user_id=?", id, userId);
+        if ("grouped".equals(text(plan.get("vote_mode")))) {
+            insertPlanVotes(id, userId, "date_group", grouped);
+        } else {
+            insertPlanVotes(id, userId, "date", dates);
+            insertPlanVotes(id, userId, "venue", venues);
+        }
+        insertPlanVotes(id, userId, "game_mode", modes);
         return ApiResponse.ok(null);
+    }
+
+    static boolean canModifyPlanVote(boolean hasVotes, LocalDateTime now, LocalDateTime lockTime, LocalDateTime deadline) {
+        if (now.isAfter(deadline)) return false;
+        return !hasVotes || now.isBefore(lockTime);
+    }
+
+    private boolean isPlanVoteLocked(Map<String, Object> plan, LocalDateTime now) {
+        Object value = plan.get("vote_lock_time") == null ? plan.get("vote_deadline") : plan.get("vote_lock_time");
+        return !now.isBefore(dateTime(value));
+    }
+
+    private void validatePlanOptions(String table, String optionColumn, List<?> optionIds, int planId) {
+        for (Object optionId : optionIds) {
+            String sql = "select 1 from " + table + " where plan_id=? and " + optionColumn + "=? limit 1";
+            if (Rows.one(jdbc, sql, planId, optionId) == null) throw new IllegalArgumentException("投票选项不存在");
+        }
+    }
+
+    private void insertPlanVotes(int planId, int userId, String optionType, List<?> optionIds) {
+        for (Object optionId : optionIds) {
+            jdbc.update("insert into plan_votes(plan_id,user_id,option_type,option_id,created_at) values(?,?,?,?,now())",
+                    planId, userId, optionType, optionId);
+        }
     }
 
     private boolean visible(Map<String, Object> row, Map<String, Object> user) {

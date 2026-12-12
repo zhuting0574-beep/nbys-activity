@@ -34,6 +34,8 @@ public class DbMigrationRunner implements ApplicationRunner {
             jdbc.update("update activities set organizer_ids=cast(created_by_id as char) where coalesce(organizer_ids,'')='' and created_by_id is not null");
             jdbc.update("update activity_plans set organizer_ids=cast(created_by_id as char) where coalesce(organizer_ids,'')='' and created_by_id is not null");
             addColumn("plan_date_options", "remark", "varchar(200) DEFAULT NULL COMMENT '日期备注'", "date");
+            addColumn("activity_plans", "vote_lock_time", "datetime DEFAULT NULL COMMENT '已有投票允许修改的截止时间'", "vote_deadline");
+            jdbc.update("update activity_plans set vote_lock_time=vote_deadline where vote_lock_time is null");
             addColumn("activity_plans", "vote_mode", "varchar(20) NOT NULL DEFAULT 'legacy' COMMENT 'legacy=旧式分开投票, grouped=日期场地成组投票'", "vote_deadline");
             addColumn("plan_date_options", "venue_id", "int DEFAULT NULL COMMENT '成组选项关联场地ID'", "remark");
             addColumn("venues", "image_url", "varchar(500) DEFAULT NULL COMMENT '场地图片'", "address");

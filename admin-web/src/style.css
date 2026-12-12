@@ -119,6 +119,12 @@ body {
   margin-bottom: 14px;
 }
 
+.pagination-toolbar {
+  justify-content: flex-end;
+  margin-top: 14px;
+  margin-bottom: 0;
+}
+
 .card {
   padding: 16px;
   background: #fff;
@@ -128,6 +134,12 @@ body {
 
 .muted {
   color: #64748b;
+}
+
+.form-inline-tip {
+  width: 100%;
+  margin-top: 6px;
+  line-height: 1.4;
 }
 
 .plan-votes-dialog {

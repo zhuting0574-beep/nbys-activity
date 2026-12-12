@@ -21,9 +21,23 @@ public class AdminBasicController {
     }
 
     @GetMapping("/venues")
-    public ApiResponse<List<Map<String, Object>>> venues(@RequestParam(required = false) String name) {
+    public ApiResponse<Map<String, Object>> venues(@RequestParam(required = false) String name,
+                                                   @RequestParam(required = false, defaultValue = "1") Integer page,
+                                                   @RequestParam(required = false, defaultValue = "10") Integer pageSize) {
         String q = name == null ? "" : name.trim();
-        return ApiResponse.ok(Rows.list(jdbc, "select * from venues where (?='' or name like concat('%',?,'%')) order by id desc", q, q));
+        int size = pageSize != null && (pageSize == 20 || pageSize == 50) ? pageSize : 10;
+        int total = jdbc.queryForObject("select count(*) from venues where (?='' or name like concat('%',?,'%'))", Integer.class, q, q);
+        int maxPage = Math.max(1, (total + size - 1) / size);
+        int current = Math.min(maxPage, Math.max(1, page == null ? 1 : page));
+        List<Map<String, Object>> items = Rows.list(jdbc,
+                "select * from venues where (?='' or name like concat('%',?,'%')) order by id desc limit ? offset ?",
+                q, q, size, (current - 1) * size);
+        Map<String, Object> result = new LinkedHashMap<String, Object>();
+        result.put("items", items);
+        result.put("total", total);
+        result.put("page", current);
+        result.put("pageSize", size);
+        return ApiResponse.ok(result);
     }
 
     @GetMapping("/venues/options")

@@ -46,11 +46,13 @@ public class AdminActivityController {
     }
 
     @GetMapping("/activities")
-    public ApiResponse<List<Map<String, Object>>> list(@RequestParam(required = false) String name,
-                                                       @RequestParam(required = false) String status,
-                                                       @RequestParam(required = false) String recordType,
-                                                       @RequestParam(required = false) String startAt,
-                                                       @RequestParam(required = false) String endAt) {
+    public ApiResponse<Map<String, Object>> list(@RequestParam(required = false) String name,
+                                                 @RequestParam(required = false) String status,
+                                                 @RequestParam(required = false) String recordType,
+                                                 @RequestParam(required = false) String startAt,
+                                                 @RequestParam(required = false) String endAt,
+                                                 @RequestParam(required = false, defaultValue = "1") Integer page,
+                                                 @RequestParam(required = false, defaultValue = "10") Integer pageSize) {
         String q = name == null ? "" : name.trim();
         String rt = recordType == null ? "" : recordType.trim();
         String st = status == null ? "" : status.trim();
@@ -88,15 +90,19 @@ public class AdminActivityController {
         List<Map<String, Object>> filteredPlans = new ArrayList<Map<String, Object>>();
         for (Map<String, Object> row : plans) {
             applyDefaultPlanBanner(row);
-            row.put("display_status", row.get("converted_activity_id") == null ? "投票中" : "已生成活动");
+            row.put("display_status", planDisplayStatus(row));
             row.put("display_record_type", "活动策划");
             if (st.isEmpty() || st.equals(String.valueOf(row.get("display_status")))) filteredPlans.add(row);
         }
-        if ("activity".equals(rt)) return ApiResponse.ok(filteredActivities);
-        if ("plan".equals(rt)) return ApiResponse.ok(filteredPlans);
-        filteredActivities.addAll(filteredPlans);
-        filteredActivities.sort((a, b) -> compareCreatedDesc(a, b));
-        return ApiResponse.ok(filteredActivities);
+        List<Map<String, Object>> combined = new ArrayList<Map<String, Object>>();
+        if ("activity".equals(rt)) combined.addAll(filteredActivities);
+        else if ("plan".equals(rt)) combined.addAll(filteredPlans);
+        else {
+            combined.addAll(filteredActivities);
+            combined.addAll(filteredPlans);
+        }
+        combined.sort((a, b) -> compareCreatedDesc(a, b));
+        return ApiResponse.ok(pageResult(combined, page, pageSize));
     }
 
     @GetMapping("/activities/{id}")
@@ -384,19 +390,22 @@ public class AdminActivityController {
     }
 
     @PostMapping("/activity-plans")
+    @Transactional
     public ApiResponse<Map<String, Object>> createPlan(@RequestBody Map<String, Object> body, HttpServletRequest req) {
         auth.require(req, "plan:create");
+        validatePlanTimes(body, true);
         Map<String, String> organizers = organizers(body.get("organizer_ids"), auth.currentUserId(req));
         KeyHolder kh = new GeneratedKeyHolder();
         jdbc.update(c -> {
-            PreparedStatement ps = c.prepareStatement("insert into activity_plans(name,banner_url,vote_deadline,hidden,visibility_type,invitee_ids,created_by_id,organizer_ids,vote_mode,created_at) values(?,?,?,0,?,?,?,?, 'grouped',now())", Statement.RETURN_GENERATED_KEYS);
+            PreparedStatement ps = c.prepareStatement("insert into activity_plans(name,banner_url,vote_deadline,vote_lock_time,hidden,visibility_type,invitee_ids,created_by_id,organizer_ids,vote_mode,created_at) values(?,?,?,?,0,?,?,?,?,'grouped',now())", Statement.RETURN_GENERATED_KEYS);
             ps.setObject(1, body.get("name"));
             ps.setObject(2, planBanner(body.get("banner_url")));
             ps.setObject(3, body.get("vote_deadline"));
-            ps.setObject(4, body.get("visibility_type"));
-            ps.setObject(5, Rows.joinValue(body.get("invitee_ids")));
-            ps.setObject(6, auth.currentUserId(req));
-            ps.setObject(7, organizers.get("ids"));
+            ps.setObject(4, body.get("vote_lock_time"));
+            ps.setObject(5, body.get("visibility_type"));
+            ps.setObject(6, Rows.joinValue(body.get("invitee_ids")));
+            ps.setObject(7, auth.currentUserId(req));
+            ps.setObject(8, organizers.get("ids"));
             return ps;
         }, kh);
         int id = kh.getKey().intValue();
@@ -489,9 +498,10 @@ public class AdminActivityController {
     @Transactional
     public ApiResponse<Void> updatePlan(@PathVariable int id, @RequestBody Map<String, Object> body, HttpServletRequest req) {
         auth.require(req, "plan:update");
+        validatePlanTimes(body, false);
         Map<String, String> organizers = organizers(body.get("organizer_ids"), auth.currentUserId(req));
-        jdbc.update("update activity_plans set name=?, banner_url=?, vote_deadline=?, visibility_type=?, invitee_ids=?,organizer_ids=? where id=?",
-                body.get("name"), planBanner(body.get("banner_url")), body.get("vote_deadline"), body.get("visibility_type"), Rows.joinValue(body.get("invitee_ids")), organizers.get("ids"), id);
+        jdbc.update("update activity_plans set name=?, banner_url=?, vote_deadline=?, vote_lock_time=?, visibility_type=?, invitee_ids=?,organizer_ids=? where id=?",
+                body.get("name"), planBanner(body.get("banner_url")), body.get("vote_deadline"), body.get("vote_lock_time"), body.get("visibility_type"), Rows.joinValue(body.get("invitee_ids")), organizers.get("ids"), id);
         planOptionSynchronizer.sync(id, body);
         return ApiResponse.ok(null);
     }
@@ -568,6 +578,46 @@ public class AdminActivityController {
         } catch (Exception e) {
             throw new IllegalArgumentException("活动时间格式不正确");
         }
+    }
+
+    private void validatePlanTimes(Map<String, Object> body, boolean creating) {
+        LocalDateTime deadline = parsePlanDateTime(body.get("vote_deadline"), "请选择投票截止时间");
+        LocalDateTime lockTime = parsePlanDateTime(body.get("vote_lock_time"), "请选择锁票时间");
+        if (lockTime.isAfter(deadline)) throw new IllegalArgumentException("锁票时间不得晚于投票截止时间");
+        if (creating && lockTime.isBefore(LocalDateTime.now(BUSINESS_ZONE))) {
+            throw new IllegalArgumentException("锁票时间不得早于当前时间");
+        }
+        LocalDateTime earliestActivity = earliestPlanDate(body.get("dates"));
+        if (earliestActivity == null) throw new IllegalArgumentException("请至少选择一个活动日期");
+        if (!deadline.isBefore(earliestActivity)) {
+            throw new IllegalArgumentException("投票截止时间必须早于最早可选活动日期");
+        }
+    }
+
+    private LocalDateTime parsePlanDateTime(Object value, String emptyMessage) {
+        String raw = text(value);
+        if (raw.isEmpty()) throw new IllegalArgumentException(emptyMessage);
+        try {
+            return LocalDateTime.parse(raw.replace(' ', 'T'));
+        } catch (Exception e) {
+            throw new IllegalArgumentException("策划时间格式不正确");
+        }
+    }
+
+    private LocalDateTime earliestPlanDate(Object value) {
+        LocalDateTime earliest = null;
+        for (Object item : list(value)) {
+            Object dateValue = item instanceof Map ? ((Map<?, ?>) item).get("date") : item;
+            String raw = text(dateValue);
+            if (raw.isEmpty()) continue;
+            try {
+                LocalDateTime candidate = java.time.LocalDate.parse(raw).atStartOfDay();
+                if (earliest == null || candidate.isBefore(earliest)) earliest = candidate;
+            } catch (Exception e) {
+                throw new IllegalArgumentException("可选活动日期格式不正确");
+            }
+        }
+        return earliest;
     }
 
     private int checkinOpenValue(Object value) {
@@ -830,6 +880,37 @@ public class AdminActivityController {
         if (!now.isBefore(end)) return "活动结束";
         if (!now.isBefore(start)) return "活动进行中";
         return "报名中";
+    }
+
+    private String planDisplayStatus(Map<String, Object> row) {
+        if (row.get("converted_activity_id") != null) return "已生成活动";
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        LocalDateTime deadline = parsePlanDateTime(row.get("vote_deadline"), "投票截止时间未配置");
+        if (!now.isBefore(deadline)) return "投票结束";
+        Object lockValue = row.get("vote_lock_time") == null ? row.get("vote_deadline") : row.get("vote_lock_time");
+        LocalDateTime lockTime = parsePlanDateTime(lockValue, "锁票时间未配置");
+        return now.isBefore(lockTime) ? "投票中（可修改）" : "投票中（不可修改）";
+    }
+
+    static String planDisplayStatus(LocalDateTime now, LocalDateTime lockTime, LocalDateTime deadline, boolean converted) {
+        if (converted) return "已生成活动";
+        if (!now.isBefore(deadline)) return "投票结束";
+        return now.isBefore(lockTime) ? "投票中（可修改）" : "投票中（不可修改）";
+    }
+
+    private Map<String, Object> pageResult(List<Map<String, Object>> rows, Integer page, Integer pageSize) {
+        int size = pageSize != null && (pageSize == 20 || pageSize == 50) ? pageSize : 10;
+        int total = rows.size();
+        int maxPage = Math.max(1, (total + size - 1) / size);
+        int current = Math.min(maxPage, Math.max(1, page == null ? 1 : page));
+        int from = Math.min(total, (current - 1) * size);
+        int to = Math.min(total, from + size);
+        Map<String, Object> result = new LinkedHashMap<String, Object>();
+        result.put("items", new ArrayList<Map<String, Object>>(rows.subList(from, to)));
+        result.put("total", total);
+        result.put("page", current);
+        result.put("pageSize", size);
+        return result;
     }
 
     private int signupLimit(Map<String, Object> row) {

@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.io.IOException;
+import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -74,6 +75,19 @@ class AdminActivityControllerExportTest {
                 7, 1, 1, "A队", "439.100");
         verify(jdbc).update("insert ignore into squad_settings(activity_id,camp_no,squad_no,name,radio_channel,locked,updated_at) values(?,?,?,?,?,0,now())",
                 7, 1, 2, "B队", "439.200");
+    }
+
+    @Test
+    void planStatusReflectsLockDeadlineAndConversion() {
+        LocalDateTime now = LocalDateTime.of(2026, 11, 17, 10, 0);
+        assertEquals("投票中（可修改）", AdminActivityController.planDisplayStatus(
+                now, now.plusHours(1), now.plusHours(2), false));
+        assertEquals("投票中（不可修改）", AdminActivityController.planDisplayStatus(
+                now, now.minusHours(1), now.plusHours(2), false));
+        assertEquals("投票结束", AdminActivityController.planDisplayStatus(
+                now, now.minusHours(2), now, false));
+        assertEquals("已生成活动", AdminActivityController.planDisplayStatus(
+                now, now.minusHours(2), now.minusHours(1), true));
     }
 
     private Map<String, Object> enrollment(int userId, String username, String callsign, String displayName, int participantCount) {

@@ -48,6 +48,24 @@ class H5ControllerTest {
     }
 
     @Test
+    void planVoteCanBeChangedOnlyBeforeLockTime() {
+        LocalDateTime lockTime = start.plusHours(1);
+        LocalDateTime deadline = start.plusHours(2);
+        assertTrue(H5Controller.canModifyPlanVote(true, start, lockTime, deadline));
+        assertFalse(H5Controller.canModifyPlanVote(true, lockTime, lockTime, deadline));
+        assertFalse(H5Controller.canModifyPlanVote(true, deadline.plusNanos(1), lockTime, deadline));
+    }
+
+    @Test
+    void firstPlanVoteRemainsAllowedAfterLockUntilDeadline() {
+        LocalDateTime lockTime = start.plusHours(1);
+        LocalDateTime deadline = start.plusHours(2);
+        assertTrue(H5Controller.canModifyPlanVote(false, lockTime, lockTime, deadline));
+        assertTrue(H5Controller.canModifyPlanVote(false, deadline, lockTime, deadline));
+        assertFalse(H5Controller.canModifyPlanVote(false, deadline.plusNanos(1), lockTime, deadline));
+    }
+
+    @Test
     void leaderChangingSquadsTransfersLeadershipWithoutAutoAssigningTargetLeader() {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
         AuthService auth = mock(AuthService.class);
